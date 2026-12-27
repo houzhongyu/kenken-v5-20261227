@@ -19,7 +19,7 @@ The result is `output/sample.out`. The default directories are `/input` and `/ou
 
 ## How it works
 
-Each possible ordered filling of a cage gets a bit. The index of that bit is a base-N number whose digits are the cell values minus one. Adding the last cell to a partial sum or product becomes a block shift. These arithmetic masks are shared across puzzles of the same size.
+Each possible ordered filling of a cage gets a bit. The index of that bit is a base-six number whose digits are the cell values minus one. Smaller grids reserve the extra symbols in every row and column, so all three sizes can share tables. Adding the last cell to a partial sum or product becomes a block shift. These arithmetic masks are shared across puzzles of the same size.
 
 A separate geometry mask rules out equal digits only between cells on a common row or column. This preserves legitimate repeats in bent cages. For each two-cell cage the solver considers both orders and checks divisibility before allowing a quotient.
 
