@@ -48,21 +48,21 @@ def batch(raw):
     sums[1] = products[1] = dict(zip(digits, bits))
 
     def fills(k, t, table):
-        hit = table[k].get(t)
-        if hit is not None:
-            return hit
         mask = 0
         prev = table[k-1]
         stride = powers[k-1]
+        additive = table is sums
         for d in digits:
-            if table is sums:
+            if additive:
                 u = t-d
                 if u < k-1 or u > 6*(k-1):
                     continue
             else:
-                if t % d or t // d > stride:
+                if t % d:
                     continue
                 u = t // d
+                if u > stride:
+                    continue
             block = prev.get(u)
             if block is None:
                 block = fills(k-1,u,table)
@@ -70,36 +70,40 @@ def batch(raw):
         table[k][t] = mask
         return mask
 
+    ceiling = powers[depth] + 1
+
     def search(used, todo):
         while todo:
-            few = powers[-1] + 1
+            few = ceiling
             for item in todo:
-                _, active, a,b,c,d,tail,places = item
+                _, active, a, b, c, d, tail, places = item
                 # Every pending cage has at least two cells. Start with
                 # its own (often short) mask before reading wider filters.
                 active = active & p[used[a] | used[b]] & q[used[c] | used[d]]
-                for r,c,x,row,_ in tail:
-                    active &= row[used[r] | used[c]]
-                if not active:
-                    return False
+                if tail:
+                    for r, col, x, row, _ in tail:
+                        active &= row[used[r] | used[col]]
                 size = active.bit_count()
                 if size <= few:
+                    if not size:
+                        return False
                     few, pick, best = size, item, active
                     if size == 1:
                         break
             todo.remove(pick)
-            while best:
+            while True:
                 index = best.bit_length()-1
-                best = best ^ (1 << index) if few > 1 else 0
+                few -= 1
                 # Reuse the current frame for the only or last option.
-                branch = used.copy() if best else used
-                for r,c,x,row,code in pick[-1]:
+                branch = used.copy() if few else used
+                for r, c, x, row, code in pick[-1]:
                     bit = code[index]
                     branch[r] |= bit
                     branch[c] |= bit
                     values[x] = bit
-                if not best:
+                if not few:
                     break
+                best ^= 1 << index
                 if search(branch, todo.copy()):
                     return True
         return True
@@ -138,7 +142,9 @@ def batch(raw):
                 t, op, s = line.split(b' ',2)
                 k = (len(s)+1) >> 2
                 count -= k
-                mask = fills(k, int(t), sums if op == b'+' else products)
+                table = sums if op == b'+' else products
+                t = int(t)
+                mask = table[k].get(t) or fills(k, t, table)
                 a, b = left[s[:3]], right[s[4:7]]
                 c = third[s[8:11]]
                 if a[0] == b[0] or a[1] == b[1]:
