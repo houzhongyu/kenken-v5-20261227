@@ -19,7 +19,9 @@ The result is `output/sample.out`. The default directories are `/input` and `/ou
 
 ## How it works
 
-Each possible ordered filling of a cage gets a bit. The index of that bit is a base-six number whose digits are the cell values minus one. Smaller grids reserve the extra symbols in every row and column, so all three sizes can share tables. Adding the last cell to a partial sum or product becomes a block shift. The batch shares one set of filters. A short cage uses the low bits of a wider filter, since adding high positions leaves the low base-six digits unchanged. A byte table converts each selected bit index directly into the symbol for each position.
+The solver indexes ordered prefixes of cage fillings with base-six numbers. Each digit is one less than the corresponding cell value. An integer bit set holds every prefix for a given sum or product. Starting with one-digit prefixes, the solver builds the next level by shifting and combining blocks with a common target. A table for four or five positions also covers every shorter prefix. Smaller grids reserve the extra symbols in every row and column.
+
+For a six-cell cage, the first five digits fix the sixth. This reduces the bit set from 46,656 positions to 7,776. On batches with cages of at most five cells, a four-position table suffices. For each possible last digit, the solver looks up the complementary sum or exact quotient and excludes equal digits on a shared row or column. The resulting six sets are disjoint because a prefix admits at most one completion. Their subset unions let the search filter the final cell with one lookup. To recover its digit after a choice, the solver finds the single-digit exclusion that removes the chosen prefix.
 
 A separate geometry mask rules out equal digits only between cells on a common row or column. This preserves legitimate repeats in bent cages. For each two-cell cage the solver considers both orders and checks divisibility before allowing a quotient.
 

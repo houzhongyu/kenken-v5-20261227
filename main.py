@@ -1,4 +1,4 @@
-"""Exact batched KenKen over a common six-symbol alphabet."""
+"""Exact KenKen using base-six prefixes and arithmetic completion."""
 import posix
 
 
@@ -7,11 +7,10 @@ def batch(raw):
     digits = range(1, 7)
     bits = (1, 2, 4, 8, 16, 32)
     cell = {b'%d %d' % (r,c): (r,c+6,r*6+c) for r in range(6) for c in range(6)}
-    # All arities share the low bits of one filter per position. Even
-    # with a one-digit target, five cells need 23 bytes and six need 27.
+    # Only six-cell lines can reach 27 bytes (the other targets are
+    # at most 6**5). Keep at least four explicit positions per table.
     lines = raw.splitlines()
-    longest = max(map(len, lines))
-    depth = 6 if longest >= 27 else 5 if longest >= 23 else 4
+    depth = 5 if max(map(len,lines)) >= 27 else 4
     whole = (1 << powers[depth]) - 1
     rows, diff, slots = [], [], []
     for i in range(depth):
@@ -34,43 +33,48 @@ def batch(raw):
         slots.append({s:(r,c,x,row,code) for s,(r,c,x) in cell.items()})
     p, q = rows[:2]
 
-    # Every connected pair shares a line. Larger cages may repeat digits.
+    # Construct prefix masks bottom-up from the six one-letter words.
+    # The keys at each depth classify words by sum and product.
+    tables = [{}, {}]
+    plus = times = dict(zip(digits,bits))
+    for stride in powers[1:depth]:
+        sums, products = {}, {}
+        for d in digits:
+            shift = (d-1)*stride
+            for t,m in plus.items():
+                sums[t+d] = sums.get(t+d,0) | (m << shift)
+            for t,m in times.items():
+                products[t*d] = products.get(t*d,0) | (m << shift)
+        plus,times = sums,products
+        tables.append({b'+':plus,b'*':times})
+
     pairs = {}
+    for op, bins in tables[2].items():
+        for t, m in bins.items():
+            pairs[b'%d '%t + op] = m & diff[1][0]
     for a in digits:
         for b in range(a+1,7):
             both = (1 << (a-1 + 6*(b-1))) | (1 << (b-1 + 6*(a-1)))
-            for t, op in ((a+b,b' +'), (a*b,b' *'), (b-a,b' -'), (b//a,b' /')):
-                if op != b' /' or b % a == 0:
-                    key = str(t).encode() + op
-                    pairs[key] = pairs.get(key, 0) | both
+            key = b'%d -'%(b-a)
+            pairs[key] = pairs.get(key,0) | both
+            if not b%a:
+                key = b'%d /'%(b//a)
+                pairs[key] = pairs.get(key,0) | both
 
-    sums, products = [{} for _ in powers], [{} for _ in powers]
-    sums[1] = products[1] = dict(zip(digits, bits))
+    ceiling = powers[depth]+1
 
-    def fills(k, t, table):
-        mask = 0
-        prev = table[k-1]
-        stride = powers[k-1]
-        additive = table is sums
-        for d in digits:
-            if additive:
-                u = t-d
-                if u < k-1 or u > 6*(k-1):
-                    continue
-            else:
-                if t % d:
-                    continue
-                u = t // d
-                if u > stride:
-                    continue
-            block = prev.get(u)
-            if block is None:
-                block = fills(k-1,u,table)
-            mask |= block << ((d-1)*stride)
-        table[k][t] = mask
-        return mask
+    class Pivot:
+        # Each prefix determines a unique final digit. Its bit vanishes
+        # from exactly one of the six single-digit exclusion masks.
+        def __init__(self,masks):
+            self.masks = masks
 
-    ceiling = powers[depth] + 1
+        def __getitem__(self,index):
+            target = 1 << index
+            bit = 1
+            while self.masks[bit] & target:
+                bit <<= 1
+            return bit
 
     def search(used, todo):
         while todo:
@@ -109,13 +113,14 @@ def batch(raw):
         return True
 
     left, right, third = slots[:3]
+    pair_types = {key:(m.bit_count(),m) for key,m in pairs.items()}
     edges = {}
-    data = iter(lines)
+    data = iter(lines[1:])
     output = []
     chars = bytes(i.bit_length()+48 for i in range(33)) + bytes(223)
     grids = {n: bytearray((b'  '*(n-1) + b' \n')*n) for n in (4,5,6)}
-    for _ in range(int(next(data))):
-        n = int(next(data))
+    for header in data:
+        n = header[0]-48
         used = [64 - (1 << n)] * 12
         values = bytearray(36)
         todo = []
@@ -135,16 +140,14 @@ def batch(raw):
                 if places is None:
                     a, b = left[edge[:3]], right[edge[4:]]
                     places = edges[edge] = a[0],a[1],b[0],b[1],(),(a,b)
-                mask = pairs[line[:-8]]
-                todo.append((mask.bit_count(),mask) + places)
+                todo.append(pair_types[line[:-8]] + places)
                 count -= 2
             else:
                 t, op, s = line.split(b' ',2)
                 k = (len(s)+1) >> 2
                 count -= k
-                table = sums if op == b'+' else products
                 t = int(t)
-                mask = table[k].get(t) or fills(k, t, table)
+                mask = tables[k][op][t] if k <= depth else whole
                 a, b = left[s[:3]], right[s[4:7]]
                 c = third[s[8:11]]
                 if a[0] == b[0] or a[1] == b[1]:
@@ -155,12 +158,28 @@ def batch(raw):
                     mask &= diff[2][1]
                 places = [a,b,c]
                 for i in range(3,k):
+                    if i == depth:
+                        break
                     loc = slots[i][s[4*i:4*i+3]]
                     r,col,x,row,_ = loc
                     for j,(u,v,_,_,_) in enumerate(places):
                         if r == u or col == v:
                             mask &= diff[i][j]
                     places.append(loc)
+                if k > depth:
+                    # Given a prefix and target there is at most one last digit.
+                    r,col,x = cell[s[-3:]]
+                    masks = [0]
+                    different = [row for u,v,_,row,_ in places if u==r or v==col]
+                    for d,bit in zip(digits,bits):
+                        m = plus.get(t-d,0) if op==b'+' else (0 if t%d else times.get(t//d,0))
+                        for row in different:
+                            m &= row[bit]
+                        masks += [v | m for v in masks]
+                    # Reverse from allowed subsets to used subsets.
+                    mask &= masks[-1]
+                    masks.reverse()
+                    places.append((r,col,x,masks,Pivot(masks)))
                 todo.append((mask.bit_count(),mask,a[0],a[1],b[0],b[1],places[2:],places))
         # Check restrictive cages early. Break equal live counts in
         # favor of cages that have already lost more alternatives.
