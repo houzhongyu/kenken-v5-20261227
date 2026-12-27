@@ -19,11 +19,11 @@ The result is `output/sample.out`. The default directories are `/input` and `/ou
 
 ## How it works
 
-Each possible ordered filling of a cage gets a bit. The index of that bit is a base-six number whose digits are the cell values minus one. Smaller grids reserve the extra symbols in every row and column, so all three sizes can share tables. Adding the last cell to a partial sum or product becomes a block shift. These arithmetic masks are shared across puzzles of the same size.
+Each possible ordered filling of a cage gets a bit. The index of that bit is a base-six number whose digits are the cell values minus one. Smaller grids reserve the extra symbols in every row and column, so all three sizes can share tables. Adding the last cell to a partial sum or product becomes a block shift. The batch shares one set of filters. A short cage uses the low bits of a wider filter, since adding high positions leaves the low base-six digits unchanged. A byte table converts each selected bit index directly into the symbol for each position.
 
 A separate geometry mask rules out equal digits only between cells on a common row or column. This preserves legitimate repeats in bent cages. For each two-cell cage the solver considers both orders and checks divisibility before allowing a quotient.
 
-The search intersects a cage's mask with the available digits in each of its rows and columns. An empty intersection closes the branch. A single surviving bit forces a move. Otherwise the solver branches on the cage with the fewest remaining fillings. Each branch covers a complete cage, so reaching an empty work list certifies the full grid. Every successful branch overwrites all of its cells, allowing the output array to be shared across failed attempts.
+Cages start in order of increasing number of legal fillings. A tie after filtering favors a cage that has lost more alternatives. The search intersects a cage's mask with the available digits in each of its rows and columns. An empty intersection closes the branch. A single surviving bit forces a move. Otherwise the solver branches on the cage with the fewest remaining fillings. Each branch covers a complete cage, so reaching an empty work list certifies the full grid. Every successful branch overwrites all of its cells, allowing the output array to be shared across failed attempts.
 
 ## Verification
 

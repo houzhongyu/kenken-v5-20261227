@@ -7,31 +7,32 @@ def batch(raw):
     digits = range(1, 7)
     bits = (1, 2, 4, 8, 16, 32)
     cell = {b'%d %d' % (r,c): (r,c+6,r*6+c) for r in range(6) for c in range(6)}
-    layouts = [None]*7
-
-    def layout(k):
-        # In bit index j, base-six digit i names cell i's value minus one.
-        # Each position has 64 possible sets of forbidden digits.
-        whole = (1 << powers[k]) - 1
-        rows, diff, slots = [], [], []
-        for i in range(k):
-            width = powers[i]
-            block = (1 << width) - 1
-            for j in range(i+1,k):
-                step = powers[j]
-                triple = block | block << step | block << (2*step)
-                block = triple | triple << (3*step)
-            row, equal = [whole], [0]*i
-            for d in bits:
-                row += [v ^ block for v in row]
-                for j in range(i):
-                    equal[j] |= block & rows[j][63 ^ d]
-                block <<= width
-            rows.append(row)
-            diff.append([whole ^ x for x in equal])
-            slots.append({s: (r,c,x,row) for s,(r,c,x) in cell.items()})
-        layouts[k] = slots, diff
-        return slots, diff
+    # All arities share the low bits of one filter per position. Even
+    # with a one-digit target, five cells need 23 bytes and six need 27.
+    lines = raw.splitlines()
+    longest = max(map(len, lines))
+    depth = 6 if longest >= 27 else 5 if longest >= 23 else 4
+    whole = (1 << powers[depth]) - 1
+    rows, diff, slots = [], [], []
+    for i in range(depth):
+        stride = powers[i]
+        span = (1 << stride) - 1
+        for step in powers[i+1:depth]:
+            triple = span | span << step | span << (2*step)
+            span = triple | triple << (3*step)
+        # Decode this base-six position directly on a successful placement.
+        code = b"".join(bytes([b])*stride for b in bits) * powers[depth-i-1]
+        row = [whole]
+        equal = [0]*i
+        for bit in bits:
+            row += [v ^ span for v in row]
+            for j in range(i):
+                equal[j] |= span & rows[j][63 ^ bit]
+            span <<= stride
+        rows.append(row)
+        diff.append([whole ^ e for e in equal])
+        slots.append({s:(r,c,x,row,code) for s,(r,c,x) in cell.items()})
+    p, q = rows[:2]
 
     # Every connected pair shares a line. Larger cages may repeat digits.
     pairs = {}
@@ -44,13 +45,14 @@ def batch(raw):
                     pairs[key] = pairs.get(key, 0) | both
 
     sums, products = [{} for _ in powers], [{} for _ in powers]
-    sums[1] = products[1] = dict(zip(digits,bits))
+    sums[1] = products[1] = dict(zip(digits, bits))
 
     def fills(k, t, table):
         hit = table[k].get(t)
         if hit is not None:
             return hit
         mask = 0
+        prev = table[k-1]
         stride = powers[k-1]
         for d in digits:
             if table is sums:
@@ -61,21 +63,27 @@ def batch(raw):
                 if t % d or t // d > stride:
                     continue
                 u = t // d
-            mask |= fills(k-1, u, table) << ((d-1)*stride)
+            block = prev.get(u)
+            if block is None:
+                block = fills(k-1,u,table)
+            mask |= block << ((d-1)*stride)
         table[k][t] = mask
         return mask
 
     def search(used, todo):
         while todo:
-            few = 46657
+            few = powers[-1] + 1
             for item in todo:
-                active, places = item
-                for r,c,x,row in places:
+                _, active, a,b,c,d,tail,places = item
+                # Every pending cage has at least two cells. Start with
+                # its own (often short) mask before reading wider filters.
+                active = active & p[used[a] | used[b]] & q[used[c] | used[d]]
+                for r,c,x,row,_ in tail:
                     active &= row[used[r] | used[c]]
                 if not active:
                     return False
                 size = active.bit_count()
-                if size < few:
+                if size <= few:
                     few, pick, best = size, item, active
                     if size == 1:
                         break
@@ -85,9 +93,8 @@ def batch(raw):
                 best = best ^ (1 << index) if few > 1 else 0
                 # Reuse the current frame for the only or last option.
                 branch = used.copy() if best else used
-                for r,c,x,row in pick[1]:
-                    bit = bits[index % 6]
-                    index //= 6
+                for r,c,x,row,code in pick[-1]:
+                    bit = code[index]
                     branch[r] |= bit
                     branch[c] |= bit
                     values[x] = bit
@@ -97,11 +104,9 @@ def batch(raw):
                     return True
         return True
 
-    # Short tuples use the low bits of a four-cell filter.
-    layouts[3] = layout(4)
-    left, right = layouts[4][0][:2]
+    left, right, third = slots[:3]
     edges = {}
-    data = iter(raw.splitlines())
+    data = iter(lines)
     output = []
     chars = bytes(i.bit_length()+48 for i in range(33)) + bytes(223)
     grids = {n: bytearray((b'  '*(n-1) + b' \n')*n) for n in (4,5,6)}
@@ -109,7 +114,7 @@ def batch(raw):
         n = int(next(data))
         used = [64 - (1 << n)] * 12
         values = bytearray(36)
-        todo, large = [], []
+        todo = []
         count = n*n
         while count:
             line = next(data)
@@ -124,25 +129,36 @@ def batch(raw):
                 edge = line[-7:]
                 places = edges.get(edge)
                 if places is None:
-                    places = edges[edge] = left[edge[:3]], right[edge[4:]]
-                todo.append((pairs[line[:-8]], places))
+                    a, b = left[edge[:3]], right[edge[4:]]
+                    places = edges[edge] = a[0],a[1],b[0],b[1],(),(a,b)
+                mask = pairs[line[:-8]]
+                todo.append((mask.bit_count(),mask) + places)
                 count -= 2
             else:
                 t, op, s = line.split(b' ',2)
                 k = (len(s)+1) >> 2
                 count -= k
-                slots, diff = layouts[k] or layout(k)
                 mask = fills(k, int(t), sums if op == b'+' else products)
-                places = []
-                for i in range(k):
+                a, b = left[s[:3]], right[s[4:7]]
+                c = third[s[8:11]]
+                if a[0] == b[0] or a[1] == b[1]:
+                    mask &= diff[1][0]
+                if c[0] == a[0] or c[1] == a[1]:
+                    mask &= diff[2][0]
+                if c[0] == b[0] or c[1] == b[1]:
+                    mask &= diff[2][1]
+                places = [a,b,c]
+                for i in range(3,k):
                     loc = slots[i][s[4*i:4*i+3]]
-                    r,c,x,row = loc
-                    for j,(a,b,_,_) in enumerate(places):
-                        if r == a or c == b:
+                    r,col,x,row,_ = loc
+                    for j,(u,v,_,_,_) in enumerate(places):
+                        if r == u or col == v:
                             mask &= diff[i][j]
                     places.append(loc)
-                large.append((mask, places))
-        todo.extend(large)
+                todo.append((mask.bit_count(),mask,a[0],a[1],b[0],b[1],places[2:],places))
+        # Check restrictive cages early. Break equal live counts in
+        # favor of cages that have already lost more alternatives.
+        todo.sort()
         search(used, todo)
         grid = grids[n]
         grid[::2] = values.translate(chars, b'\0')
